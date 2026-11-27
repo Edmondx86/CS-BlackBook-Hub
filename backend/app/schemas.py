@@ -214,3 +214,26 @@ class EvaluationResult(_StrictModel):
     logs: list[str] = Field(default_factory=list, description="实时 stdout/stderr 日志")
     stdout: str = Field(default="")
     stderr: str = Field(default="")
+
+
+# --------------------------------------------------------------------------
+# AI 讲解（DeepSeek）相关模型
+# --------------------------------------------------------------------------
+
+class ExplainRequest(_StrictModel):
+    """POST /api/v1/ai/explain 的请求体：把一次判题的失败现场送去做讲解。"""
+
+    lab_title: str = Field(default="", max_length=200, description="练习标题")
+    summary: str = Field(default="", max_length=500, description="判题的一句话结论")
+    code: str = Field(..., min_length=1, max_length=MAX_SUBMISSION_CHARS, description="学生提交的源码")
+    stderr: str = Field(default="", max_length=MAX_SUBMISSION_CHARS, description="程序 stderr")
+    checks: list[EvaluationCheck] = Field(default_factory=list, description="逐项校验结果")
+
+
+class ExplainResponse(_StrictModel):
+    """AI 讲解的返回结构。"""
+
+    model: str = Field(..., description="实际使用的模型名，如 deepseek-chat")
+    hint: str = Field(..., description="讲解正文（Markdown 纯文本）")
+    prompt_tokens: int = Field(default=0, description="输入 token 数")
+    completion_tokens: int = Field(default=0, description="输出 token 数")

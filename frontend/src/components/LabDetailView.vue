@@ -55,6 +55,15 @@ const code = ref(DEFAULT_CODE)
 const starterCode = ref(DEFAULT_CODE)
 const running = ref(false)
 const logs = ref([])
+// 最近一次判题结果：AI 讲解需要它（未通过时按钮才可用），也为「失败现场」取证。
+const lastResult = ref(null)
+// AI 讲解（DeepSeek）面板状态
+const showAi = ref(false)
+const aiLoading = ref(false)
+const aiHint = ref('')
+const aiError = ref('')
+const aiModel = ref('')
+const canExplain = computed(() => Boolean(lastResult.value) && lastResult.value.passed === false)
 const terminalRef = ref(null)
 const editorEl = ref(null)
 const highlightEl = ref(null)
@@ -340,11 +349,52 @@ async function runBackendTests() {
 
 /** 把后端判题结果渲染到终端：实时日志 + 逐条 check + 结论。 */
 function renderResult(result) {
+  lastResult.value = result
   for (const line of result.logs ?? []) pushLog(line, 'info')
   for (const c of result.checks ?? []) {
     pushLog(`${c.passed ? '✓' : '✗'} ${c.name} — ${c.detail}`, c.passed ? 'ok' : 'err')
   }
   pushLog(result.summary ?? (result.passed ? '通过' : '未通过'), result.passed ? 'ok' : 'err')
+}
+
+/** 请后端把「这次失败」交给 DeepSeek 讲一遍；后端未配 key 时是 503，不是 500。 */
+async function explainWithAi() {
+  if (!lastResult.value || aiLoading.value) return
+  aiLoading.value = true
+  aiHint.value = ''
+  aiError.value = ''
+  showAi.value = true
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/ai/explain`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lab_title: lab.value?.title ?? '',
+        summary: lastResult.value.summary ?? '',
+        code: code.value,
+        stderr: lastResult.value.stderr ?? '',
+        checks: lastResult.value.checks ?? [],
+      }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      aiError.value =
+        res.status === 503
+          ? `AI 讲解未启用：${data.detail ?? '后端未配置 DEEPSEEK_API_KEY'}`
+          : `AI 讲解失败（HTTP ${res.status}）：${data.detail ?? '未知错误'}`
+      return
+    }
+    aiHint.value = data.hint ?? ''
+    aiModel.value = data.model ?? ''
+  } catch (e) {
+    aiError.value = `请求 AI 讲解失败：${e.message}`
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+function closeAi() {
+  showAi.value = false
 }
 
 function refreshCode() {
@@ -642,6 +692,19 @@ onBeforeUnmount(() => {
               <span class="text-xs font-medium text-muted">Terminal</span>
               <div class="ml-auto flex items-center gap-2">
                 <button
+                  class="rounded-md px-2 py-1 text-xs transition hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40"
+                  :class="canExplain ? 'text-brand' : 'text-faint'"
+                  :disabled="!canExplain || aiLoading"
+                  :title="
+                    canExplain
+                      ? '把这次失败交给 DeepSeek 解释'
+                      : '先运行一次测试：判定未通过后才可用'
+                  "
+                  @click="explainWithAi"
+                >
+                  {{ aiLoading ? 'AI 讲解中…' : 'AI 讲解' }}
+                </button>
+                <button
                   class="rounded-md px-2 py-1 text-xs text-muted transition hover:bg-elevated"
                   @click="refreshCode"
                 >
@@ -735,6 +798,41 @@ onBeforeUnmount(() => {
             class="flex-1 overflow-auto bg-page p-4 font-mono text-sm leading-6 text-secondary"
           >{{ referenceServerCode }}</pre>
           <p v-else class="grid flex-1 place-items-center text-sm text-faint">暂无参考服务器代码</p>
+        </div>
+      </div>
+
+      <!-- AI 讲解弹窗：把「这一次失败」交给后端转 DeepSeek，面板里只显示模型名 + 正文 -->
+      <div
+        v-if="showAi"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
+        @click.self="closeAi"
+      >
+        <div class="flex max-h-[80vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-line bg-card">
+          <div class="flex items-center justify-between border-b border-line px-4 py-3">
+            <span class="flex items-center gap-2 text-sm font-semibold text-primary">
+              AI 讲解
+              <span
+                v-if="aiModel"
+                class="rounded bg-elevated px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted"
+              >
+                {{ aiModel }}
+              </span>
+            </span>
+            <button
+              class="rounded-md px-2 py-1 text-xs text-muted transition hover:bg-elevated"
+              @click="closeAi"
+            >
+              关闭
+            </button>
+          </div>
+          <div class="flex-1 overflow-auto bg-page p-4 text-sm leading-7 text-secondary">
+            <p v-if="aiLoading" class="text-muted">正在请求 DeepSeek…</p>
+            <p v-else-if="aiError" class="text-danger">{{ aiError }}</p>
+            <p v-else class="whitespace-pre-wrap">{{ aiHint }}</p>
+          </div>
+          <div class="border-t border-line px-4 py-2 text-[11px] text-faint">
+            AI 只根据本次报错给出排查方向，不保证正确；请以自己运行的结果为准。
+          </div>
         </div>
       </div>
     </div>

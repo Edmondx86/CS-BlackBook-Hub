@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from .api import chapters, labs
+from .api import ai, chapters, labs
 from .core.config import get_settings
 from .schemas import HealthResponse
 
@@ -36,6 +36,10 @@ tags_metadata = [
         "name": "labs",
         "description": "章节下的 Lab 详情（Wireshark 实验 / Socket 练习）与在线判题。",
     },
+    {
+        "name": "ai",
+        "description": "AI 讲解：把判题失败现场交给 DeepSeek，返回排查提示（需配置 DEEPSEEK_API_KEY）。",
+    },
 ]
 
 app = FastAPI(
@@ -51,6 +55,7 @@ app = FastAPI(
 
 app.include_router(chapters.router)
 app.include_router(labs.router)
+app.include_router(ai.router)
 
 # 挂载静态资源：抓包文件 / 初始代码 / PDF 文档等，统一放在 backend/static/ 下
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
