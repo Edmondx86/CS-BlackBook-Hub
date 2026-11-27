@@ -1,15 +1,9 @@
 <script setup>
-// 首页：全屏走马灯 + 学习路线图 + 向下滚动后的“网站介绍”与“About Us”。
-// 走马灯每 3 秒自动轮换（悬停不暂停）；每张幻灯片配有对应的名言 / 知识点。
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+// 首页：学习路线图 + 向下滚动后的“网站介绍”与“About Us”。
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import Roadmap from '../components/Roadmap.vue'
 import { headerScrolled } from '../composables/useHeader'
 import { tools } from '../data/tools'
-
-// 主页标题“欢迎来到 CS-BlackBook-Hub”的滚动显现状态
-const introSection = ref(null)
-const introVisible = ref(false)
-let revealObserver = null
 
 // 滚动显现指令：v-reveal 让模块进入视口时从下方滑入，离开时隐藏（可重复）
 const vReveal = {
@@ -30,46 +24,6 @@ const vReveal = {
     el._revealObserver?.disconnect()
   },
 }
-
-// 每张幻灯片的文字内容与背景明暗判定：
-//   light = false 表示背景偏暗 → 使用白色文字；true 表示背景偏亮 → 使用黑色文字。
-const slides = [
-  {
-    img: '/images/1.jpg',
-    title: '"The Internet is a reflection of our society and that reflection is not always pretty."',
-    sub: '"互联网是人类社会的投影，而这面镜子并非时刻尽善尽美。"',
-    author: '— Vinton Cerf',
-    light: true,
-  },
-  {
-    img: '/images/2.jpg',
-    title: '从浏览器发起请求的那一刻起，探索网络世界的入口。',
-    sub: '',
-    author: '',
-    light: false,
-  },
-  {
-    img: '/images/3.jpg',
-    title: '"Fuck NVIDIA."',
-    sub: '',
-    author: '— Linus Torvalds',
-    light: false,
-  },
-  {
-    img: '/images/4.jpg',
-    title: '在最近的距离交接光电，于最深的底层筑起相连。',
-    sub: '',
-    author: '',
-    light: false,
-  },
-  {
-    img: '/images/5.jpg',
-    title: '"The Web as I envisaged it, we have not seen it yet. The future is still so much bigger than the past."',
-    sub: '"我设想中的万维网尚未完全展现，未来的宏图远比过去更广阔。"',
-    author: '— Tim Berners-Lee',
-    light: true,
-  },
-]
 
 // “为什么选择这里”特性
 const whyChoose = [
@@ -113,54 +67,6 @@ const learnLayers = [
     icon: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
   },
 ]
-
-const current = ref(0)
-let timer = null
-
-function next() {
-  current.value = (current.value + 1) % slides.length
-}
-function prev() {
-  current.value = (current.value - 1 + slides.length) % slides.length
-}
-function go(i) {
-  current.value = i
-}
-
-function startAuto() {
-  stopAuto()
-  timer = setInterval(next, 3000)
-}
-function stopAuto() {
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
-}
-
-// 标题滚动进入视口后向上滑出（可重复：进入显现、离开隐藏，再次进入再次显现）
-function setupTitleReveal() {
-  const title = introSection.value?.querySelector('.intro-hero')
-  if (!title) return
-  revealObserver = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        introVisible.value = entry.intersectionRatio >= 0.2
-      }
-    },
-    { threshold: [0, 0.2] },
-  )
-  revealObserver.observe(title)
-}
-
-onMounted(() => {
-  startAuto()
-  setupTitleReveal()
-})
-onBeforeUnmount(() => {
-  stopAuto()
-  revealObserver?.disconnect()
-})
 
 /* ==========================================================================
    支持本站：收款码弹窗（微信 + 支付宝两张并排）
@@ -245,26 +151,7 @@ onBeforeUnmount(() => {
   unlockScroll()
 })
 
-// 文字阴影：深色背景用深色阴影、浅色背景用浅色光晕，保证与背景的区分度。
-function shadowFor(light) {
-  return light
-    ? '0 1px 2px rgba(255,255,255,0.9), 0 2px 20px rgba(255,255,255,0.55)'
-    : '0 2px 4px rgba(0,0,0,0.85), 0 4px 24px rgba(0,0,0,0.55)'
-}
-
-// 底部渐变遮罩：为“中间偏下”的文字区域提供稳定底色。
-function overlayFor(light) {
-  return light
-    ? 'bg-gradient-to-t from-white/55 via-white/10 to-transparent'
-    : 'bg-gradient-to-t from-black/65 via-black/15 to-transparent'
-}
-
-// 平滑滚动到页面最底端的 About Us 区块。
-function scrollToAbout() {
-  document.getElementById('about')?.scrollIntoView({ behavior: 'smooth' })
-}
-
-// 首页滚动：滚动离开走马灯区域（约一屏高度）后，通知页头切换为半透明。
+// 首页滚动：滚动离开首屏（约一屏高度）后，通知页头切换为半透明。
 function onScroll(e) {
   headerScrolled.value = e.target.scrollTop > window.innerHeight - 150
 }
@@ -272,100 +159,6 @@ function onScroll(e) {
 
 <template>
   <div ref="scrollRoot" class="h-full overflow-y-auto" @scroll="onScroll">
-    <!-- ======================= 全屏走马灯 ======================= -->
-    <section class="relative h-full w-full overflow-hidden">
-      <!-- 幻灯片（交叉淡入淡出） -->
-      <div
-        v-for="(slide, i) in slides"
-        :key="slide.img"
-        class="absolute inset-0 transition-opacity duration-1000 ease-in-out"
-        :class="i === current ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'"
-      >
-        <img
-          :src="slide.img"
-          alt=""
-          class="absolute inset-0 h-full w-full object-cover"
-        />
-        <!-- 底部渐变遮罩，提升文字可读性 -->
-        <div class="absolute inset-0" :class="overlayFor(slide.light)"></div>
-
-        <!-- 文字：位于界面中间偏下 -->
-        <div
-          class="relative z-10 flex h-full translate-y-[14vh] flex-col items-center justify-center px-6 text-center"
-          :class="slide.light ? 'text-black' : 'text-white'"
-          :style="{ textShadow: shadowFor(slide.light) }"
-        >
-          <h2
-            class="max-w-4xl text-2xl font-bold leading-tight tracking-tight sm:text-4xl lg:text-5xl"
-          >
-            {{ slide.title }}
-          </h2>
-          <p v-if="slide.sub" class="mt-4 max-w-3xl text-base font-medium sm:text-xl lg:text-2xl">
-            {{ slide.sub }}
-          </p>
-          <p v-if="slide.author" class="mt-5 text-base font-medium italic sm:text-lg">
-            {{ slide.author }}
-          </p>
-
-        </div>
-      </div>
-
-      <!-- 固定的 CTA：开始探索 + About Us（位置不随幻灯片变化） -->
-      <div
-        class="absolute inset-x-0 bottom-[12%] z-20 flex flex-wrap items-center justify-center gap- px-6"
-      >
-        <RouterLink
-          to="/chapters"
-          class="inline-flex items-center gap-6 rounded-full border border-white/20 bg-btn/70 px-10 py-4 text-lg font-semibold text-btn-text shadow-lg shadow-black/25 backdrop-blur-md transition duration-200 hover:scale-105 hover:bg-btn-hover/85"
-        >
-          开始探索
-          <span aria-hidden="true">→</span>
-        </RouterLink>
-      </div>
-
-      <!-- 左右切换箭头 -->
-      <button
-        type="button"
-        aria-label="上一张"
-        @click="prev"
-        class="absolute left-4 top-1/2 z-20 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-black/25 text-2xl text-white/[var(--alpha-strong)] backdrop-blur-sm transition hover:bg-black/45 hover:text-white"
-      >
-        ‹
-      </button>
-      <button
-        type="button"
-        aria-label="下一张"
-        @click="next"
-        class="absolute right-4 top-1/2 z-20 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-black/25 text-2xl text-white/[var(--alpha-strong)] backdrop-blur-sm transition hover:bg-black/45 hover:text-white"
-      >
-        ›
-      </button>
-
-      <!-- 指示圆点 -->
-      <div class="absolute bottom-6 left-1/2 z-20 flex -translate-x-1/2 gap-2">
-        <button
-          v-for="(slide, i) in slides"
-          :key="slide.img"
-          type="button"
-          :aria-label="`切换到第 ${i + 1} 张`"
-          @click="go(i)"
-          class="h-2 rounded-full transition-all duration-300"
-          :class="i === current ? 'w-6 bg-white' : 'w-2 bg-white/50 hover:bg-white/80'"
-        ></button>
-      </div>
-    </section>
-
-    <!-- ======================= Hero ======================= -->
-    <section
-      ref="introSection"
-      class="intro-reveal mx-auto max-w-7xl px-6 py-24"
-      :class="{ 'is-visible': introVisible }"
-    >
-      <h1 class="intro-hero">欢迎来到 CS-BlackBook-Hub<span class="intro-hero-cursor" aria-hidden="true"></span></h1>
-      <h2 class="intro-sub text-2xl font-bold text-primary">计算机交互式自学平台</h2>
-      <p class="intro-tagline mt-3 max-w-md text-lg text-muted">告别枯燥的"大黑书"，用图解、抓包与在线沙盒，轻松啃下计网硬骨头！（别问为什么是计网硬骨头，因为目前只做了计网的🫠）</p>
-    </section>
-
     <!-- ======================= 学习路线图 ======================= -->
     <section v-reveal class="mx-auto max-w-7xl px-6 py-14">
       <h1 class="text-3xl font-bold text-primary">学习路线</h1>
@@ -624,31 +417,6 @@ function onScroll(e) {
 </template>
 
 <style>
-/* 主页 Hero：标题 / 副标题 / tagline 三行从下方滑上 + 淡入（错峰） */
-.intro-reveal .intro-hero,
-.intro-reveal .intro-sub,
-.intro-reveal .intro-tagline {
-  opacity: 0;
-  transform: translateY(40px);
-  transition:
-    opacity 0.7s ease,
-    transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.intro-reveal.is-visible .intro-hero {
-  opacity: 1;
-  transform: translateY(0);
-}
-.intro-reveal.is-visible .intro-sub {
-  opacity: 1;
-  transform: translateY(0);
-  transition-delay: 0.1s;
-}
-.intro-reveal.is-visible .intro-tagline {
-  opacity: 1;
-  transform: translateY(0);
-  transition-delay: 0.2s;
-}
-
 /* 通用模块滚动显现（v-reveal） */
 .reveal {
   opacity: 0;
