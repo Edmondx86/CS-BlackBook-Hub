@@ -1273,14 +1273,22 @@ async def _request_with_retry(
     ready_timeout: float,
     proc,
 ):
-    """发起 HTTP GET；连接被拒时在 ``ready_timeout`` 窗口内重试。"""
+    """发起 HTTP GET；连接被拒时在 ``ready_timeout`` 窗口内重试。
+
+    ``trust_env=False`` 是必须的，不是随手加的：httpx 默认会读取系统代理变量，
+    而本机（以及不少学生机 / 学校机房）的 ``NO_PROXY`` 里带 ``[::1]``，
+    httpx 解析时会把方括号里的 ``::1`` 当成“端口”，直接抛 ``InvalidURL``。
+    结果是**每一次判题都失败在发请求这一步**，且报错信息只有一句 InvalidURL，
+    看起来像判题服务整体崩了。判题只访问 ``127.0.0.1:<动态端口>``，
+    本来就不该经过任何代理，显式关掉环境变量解析最稳。
+    """
     url = f"http://{host}:{port}{path}"
     deadline = time.monotonic() + ready_timeout
     while True:
         if proc.returncode is not None:
             return None
         try:
-            async with httpx.AsyncClient(timeout=request_timeout) as client:
+            async with httpx.AsyncClient(timeout=request_timeout, trust_env=False) as client:
                 return await client.get(url)
         except httpx.ConnectError:
             if time.monotonic() >= deadline:
