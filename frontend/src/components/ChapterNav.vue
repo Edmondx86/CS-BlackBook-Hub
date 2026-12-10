@@ -41,8 +41,19 @@ const positionLabel = computed(() => {
 
 // 折叠状态持久化：Lab 页本来就是多栏，窄屏时用户多半想把它收起来
 const STORAGE_KEY = 'chapterNavCollapsed'
-const collapsed = ref(localStorage.getItem(STORAGE_KEY) === '1')
-watch(collapsed, (value) => localStorage.setItem(STORAGE_KEY, value ? '1' : '0'))
+const collapsed = ref(false)
+try {
+  collapsed.value = localStorage.getItem(STORAGE_KEY) === '1'
+} catch {
+  // 浏览器禁用存储时仍可在当前页面折叠导航。
+}
+watch(collapsed, (value) => {
+  try {
+    localStorage.setItem(STORAGE_KEY, value ? '1' : '0')
+  } catch {
+    // 只保留当前页面的折叠状态。
+  }
+})
 
 const itemClass = (active) =>
   active

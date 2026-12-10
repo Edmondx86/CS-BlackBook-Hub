@@ -45,7 +45,6 @@ def main(stage: str = "ai") -> int:
         page.screenshot(path=str(SHOTS / f"{stage}_08_ai_panel.png"), full_page=True)
         print("shot 08 ai panel")
 
-        panel = page.locator("div.whitespace-pre-wrap, p.text-danger, p.text-muted").last
         try:
             print("--- 面板文本 ---")
             print(page.locator("div.max-h-\\[80vh\\]").last.inner_text())

@@ -1,7 +1,4 @@
-/* 代码高亮配色：把 highlight.js 的 token 类映射到 theme.css 里的令牌。
-   之前是全局 import highlight.js/styles/github-dark.css —— 那是暗色专用主题，
-   白天模式下浅蓝的字符串 / 数字（#A5D6FF / #79C0FF）压在浅底上几乎看不清。
-   改成自己定义，明暗两套都随主题走，指南代码块与编辑器高亮共用这一份。 */
+/* 指南代码块与实验编辑器共用 theme.css 中的高亮配色。 */
 
 .hljs {
   color: rgb(var(--code-text));

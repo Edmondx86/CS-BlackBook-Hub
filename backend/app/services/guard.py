@@ -106,8 +106,3 @@ def leave_judge() -> None:
     global _running
     if _running > 0:
         _running -= 1
-
-
-def stats() -> dict[str, int]:
-    """当前占用情况，便于观测与排查。"""
-    return {"running": _running, "tracked_clients": len(_hits)}

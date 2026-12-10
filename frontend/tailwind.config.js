@@ -4,13 +4,12 @@ export default {
   theme: {
     extend: {
       colors: {
-        // 品牌青绿（主色 / 强调）—— 值定义在 src/theme.css
+        // 品牌色与辅助色定义在 src/theme.css。
         brand: {
           DEFAULT: 'rgb(var(--brand) / <alpha-value>)',
           light: 'rgb(var(--brand-light) / <alpha-value>)',
           dark: 'rgb(var(--brand-dark) / <alpha-value>)',
         },
-        // 主题紫（次色 / 强调）—— 值定义在 src/theme.css
         theme: {
           DEFAULT: 'rgb(var(--theme) / <alpha-value>)',
           light: 'rgb(var(--theme-light) / <alpha-value>)',

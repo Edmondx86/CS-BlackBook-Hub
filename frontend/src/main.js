@@ -2,15 +2,11 @@ import { createApp } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
 import HomeView from './views/HomeView.vue'
+import '@fontsource-variable/geist/wght.css'
 import './theme.css'
 import './style.css'
 import './markdown.css'
 import './highlight.css'
-
-// 颜色模式初始化：挂载前按本地存储写入 <html data-theme>，避免主题闪烁（默认夜间）。
-if (localStorage.getItem('theme') === 'light') {
-  document.documentElement.setAttribute('data-theme', 'light')
-}
 
 // 路由层级：/ 首页大厅 → /chapters 章节目录 → /chapters/:chapterId 章节实验 → /chapters/:chapterId/labs/:labId Lab 详情
 //
@@ -44,6 +40,19 @@ const routes = [
 const router = createRouter({
   history: createWebHistory(),
   routes,
+  scrollBehavior(to, from) {
+    if (to.path !== '/') return
+    const home = document.getElementById('home-top')
+    if (to.hash) {
+      const target = document.getElementById(to.hash.slice(1))
+      if (target && home?.contains(target)) {
+        target.focus({ preventScroll: true })
+        target.scrollIntoView()
+      }
+    } else if (from.hash) {
+      home?.scrollTo({ top: 0 })
+    }
+  },
 })
 
 createApp(App).use(router).mount('#app')

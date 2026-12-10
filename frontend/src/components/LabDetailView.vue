@@ -9,7 +9,7 @@
  *   GET  /api/v1/chapters/{chapter_id}/labs/{lab_id}      -> Lab（含 guide 全文 / starter_code / document_path / test_cases）
  *   POST /api/v1/chapters/{chapter_id}/labs/{lab_id}/run  -> 返回 JSON 判题结果（见 runBackendTests）
  */
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import hljs from '../highlight'
 import ChapterNav from './ChapterNav.vue'
@@ -43,6 +43,11 @@ const props = defineProps({
 const API_BASE = import.meta.env.VITE_API_BASE ?? ''
 const DEFAULT_CODE =
   '# 初始代码模板\n# Socket 练习请在此编写并点击“运行测试”；Wireshark 实验以左侧指南为准。\n'
+const LAB_TABS = [
+  { id: 'guide', label: '指南' },
+  { id: 'code', label: '代码' },
+  { id: 'results', label: '结果' },
+]
 
 // ---------------------------------------------------------------------------
 // 状态
@@ -53,10 +58,13 @@ const loading = ref(true)
 const error = ref('')
 const code = ref(DEFAULT_CODE)
 const starterCode = ref(DEFAULT_CODE)
+const draftStatus = ref('')
+let draftKey = ''
 const running = ref(false)
 const logs = ref([])
 // 最近一次判题结果：AI 讲解需要它（未通过时按钮才可用），也为「失败现场」取证。
 const lastResult = ref(null)
+let lastRunCode = ''
 // AI 讲解（DeepSeek）面板状态
 const showAi = ref(false)
 const aiLoading = ref(false)
@@ -68,6 +76,10 @@ const terminalRef = ref(null)
 const editorEl = ref(null)
 const highlightEl = ref(null)
 let abortController = null
+
+const compactLayout = window.matchMedia('(max-width: 1023.98px)')
+const compact = ref(compactLayout.matches)
+const activeTab = ref('guide')
 
 // 分栏拖拽调整大小
 const leftRatio = ref(0.6)   // 左栏（指南）占整体宽度比例
@@ -89,12 +101,40 @@ const typeLabel = computed(() =>
   lab.value?.type === 'wireshark' ? 'Wireshark 实验' : 'Socket 练习',
 )
 const isWireshark = computed(() => lab.value?.type === 'wireshark')
+const useTabs = computed(() => compact.value && !isWireshark.value)
 
-// 作业文档（PDF）的展开状态。
-// Socket 练习照旧直接展开；Wireshark 实验默认收起 —— 这些 PDF 每份 2 MB 上下、
-// 7~8 页，一进来就自动下载并渲染，既慢又把上面那份指南彻底盖住。
+function updateLayout(event) {
+  compact.value = event.matches
+  if (compact.value && dragKind) endDrag()
+}
+
+function selectTab(id, focus = false) {
+  activeTab.value = id
+  if (focus) {
+    nextTick(() => {
+      if (useTabs.value && activeTab.value === id) document.getElementById(`lab-tab-${id}`)?.focus()
+    })
+  }
+
+  if (id === 'code') nextTick(syncScroll)
+  if (id === 'results') nextTick(scrollToLatestLog)
+}
+
+function onTabKeydown(event) {
+  const index = LAB_TABS.findIndex(({ id }) => id === activeTab.value)
+  const target = {
+    ArrowLeft: (index + LAB_TABS.length - 1) % LAB_TABS.length,
+    ArrowRight: (index + 1) % LAB_TABS.length,
+    Home: 0,
+    End: LAB_TABS.length - 1,
+  }[event.key]
+  if (target === undefined) return
+  event.preventDefault()
+  selectTab(LAB_TABS[target].id, true)
+}
+
+// Wireshark 实验默认收起 PDF，以便优先阅读指南。
 const showPdf = ref(false)
-watch(isWireshark, (value) => (showPdf.value = !value), { immediate: true })
 
 const langLabel = computed(
   () => ({ python: 'Python', c: 'C', java: 'Java' })[lab.value?.language] ?? 'text',
@@ -143,30 +183,74 @@ function onPdfError(e) {
 // ---------------------------------------------------------------------------
 async function fetchLab() {
   abortController?.abort()
-  abortController = new AbortController()
+  const controller = new AbortController()
+  abortController = controller
+  const { signal } = controller
+  const chapterKey = encodeURIComponent(chapterId.value)
+  const labKey = encodeURIComponent(labId.value)
+  draftKey = ''
+  draftStatus.value = ''
   loading.value = true
   error.value = ''
+  activeTab.value = 'guide'
+  running.value = false
+  lastResult.value = null
+  lastRunCode = ''
+  clearLogs()
+  aiLoading.value = false
+  showAi.value = false
+  showAnswer.value = false
+  showServer.value = false
+  pdfError.value = ''
   try {
-    const res = await fetch(`${API_BASE}/api/v1/chapters/${chapterId.value}/labs/${labId.value}`, {
-      signal: abortController.signal,
-    })
+    const res = await fetch(`${API_BASE}/api/v1/chapters/${chapterKey}/labs/${labKey}`, { signal })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    lab.value = await res.json()
-    loadStarterCode()
+    const data = await res.json()
+    if (signal.aborted) return
+    lab.value = data
+    showPdf.value = !isWireshark.value
+    loadStarterCode(`csbb:lab-draft:v1:${chapterKey}/${labKey}`)
   } catch (e) {
-    if (e.name !== 'AbortError') error.value = `加载失败：${e.message}`
+    if (!signal.aborted) error.value = `加载失败：${e.message}`
   } finally {
-    loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
 
-function loadStarterCode() {
+function loadStarterCode(key) {
   starterCode.value = lab.value?.starter_code?.trim() || DEFAULT_CODE
   code.value = starterCode.value
   hintLevel.value = 0
-  showAnswer.value = false
-  showServer.value = false
+  if (isWireshark.value) return
+
+  try {
+    const draft = localStorage.getItem(key)
+    if (draft !== null) {
+      code.value = draft
+      activeTab.value = 'code'
+    }
+    draftStatus.value = draft === null ? '草稿保存在此浏览器' : '已恢复本地草稿'
+  } catch {
+    draftStatus.value = '无法读取本地草稿'
+  }
+  draftKey = key
 }
+
+// 同步写入最后一次编辑，避免输入后立即刷新或切换实验时丢失草稿。
+watch(code, (value) => {
+  if (!draftKey) return
+  try {
+    if (value === starterCode.value) {
+      localStorage.removeItem(draftKey)
+      draftStatus.value = '草稿保存在此浏览器'
+    } else {
+      localStorage.setItem(draftKey, value)
+      draftStatus.value = '草稿已保存'
+    }
+  } catch {
+    draftStatus.value = '草稿保存失败，请手动复制代码'
+  }
+}, { flush: 'sync' })
 
 function escapeHtml(str) {
   return str.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
@@ -291,10 +375,12 @@ function pushLog(text, level = 'info') {
     text,
     level,
   })
-  nextTick(() => {
-    const el = terminalRef.value
-    if (el) el.scrollTop = el.scrollHeight
-  })
+  nextTick(scrollToLatestLog)
+}
+
+function scrollToLatestLog() {
+  const el = terminalRef.value
+  if (el) el.scrollTop = el.scrollHeight
 }
 
 function clearLogs() {
@@ -309,29 +395,38 @@ function logColor(level) {
 // 运行测试
 // ---------------------------------------------------------------------------
 async function runTests() {
-  if (running.value || !lab.value) return
-  if (!code.value.trim()) {
+  if (running.value || loading.value || !lab.value) return
+  if (useTabs.value) selectTab('results', true)
+  const submittedCode = code.value
+  if (!submittedCode.trim()) {
     pushLog('请先编写代码，再运行测试', 'warn')
     return
   }
+  const { signal } = abortController
   running.value = true
+  lastResult.value = null
   clearLogs()
   pushLog(`$ 运行测试：${lab.value.id}`, 'cmd')
   try {
-    await runBackendTests()
+    const result = await runBackendTests(submittedCode, signal)
+    if (!signal.aborted) {
+      lastRunCode = submittedCode
+      renderResult(result)
+    }
   } catch (e) {
-    pushLog(`判题失败：${e.message}`, 'err')
+    if (!signal.aborted) pushLog(`判题失败：${e.message}`, 'err')
   } finally {
-    running.value = false
+    if (!signal.aborted) running.value = false
   }
 }
 
 /** 调用 POST /api/v1/chapters/{chapter_id}/labs/{lab_id}/run，解析 JSON 判题结果。 */
-async function runBackendTests() {
-  const res = await fetch(`${API_BASE}/api/v1/chapters/${chapterId.value}/labs/${labId.value}/run`, {
+async function runBackendTests(submittedCode, signal) {
+  const res = await fetch(`${API_BASE}/api/v1/chapters/${encodeURIComponent(chapterId.value)}/labs/${encodeURIComponent(labId.value)}/run`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: code.value }),
+    body: JSON.stringify({ code: submittedCode }),
+    signal,
   })
   if (!res.ok) {
     let detail = `HTTP ${res.status}`
@@ -343,8 +438,7 @@ async function runBackendTests() {
     }
     throw new Error(detail)
   }
-  const result = await res.json()
-  renderResult(result)
+  return res.json()
 }
 
 /** 把后端判题结果渲染到终端：实时日志 + 逐条 check + 结论。 */
@@ -360,6 +454,7 @@ function renderResult(result) {
 /** 请后端把「这次失败」交给 DeepSeek 讲一遍；后端未配 key 时是 503，不是 500。 */
 async function explainWithAi() {
   if (!lastResult.value || aiLoading.value) return
+  const { signal } = abortController
   aiLoading.value = true
   aiHint.value = ''
   aiError.value = ''
@@ -368,15 +463,17 @@ async function explainWithAi() {
     const res = await fetch(`${API_BASE}/api/v1/ai/explain`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({
         lab_title: lab.value?.title ?? '',
         summary: lastResult.value.summary ?? '',
-        code: code.value,
+        code: lastRunCode,
         stderr: lastResult.value.stderr ?? '',
         checks: lastResult.value.checks ?? [],
       }),
     })
     const data = await res.json().catch(() => ({}))
+    if (signal.aborted) return
     if (!res.ok) {
       aiError.value =
         res.status === 503
@@ -387,9 +484,9 @@ async function explainWithAi() {
     aiHint.value = data.hint ?? ''
     aiModel.value = data.model ?? ''
   } catch (e) {
-    aiError.value = `请求 AI 讲解失败：${e.message}`
+    if (!signal.aborted) aiError.value = `请求 AI 讲解失败：${e.message}`
   } finally {
-    aiLoading.value = false
+    if (!signal.aborted) aiLoading.value = false
   }
 }
 
@@ -398,6 +495,8 @@ function closeAi() {
 }
 
 function refreshCode() {
+  if (code.value === starterCode.value) return
+  if (!window.confirm('恢复初始模板？当前实验的草稿将被清除。')) return
   code.value = starterCode.value
   hintLevel.value = 0
   showAnswer.value = false
@@ -450,6 +549,8 @@ watch(
   [labId, chapterId],
   () => {
     if (!labId.value || !chapterId.value) {
+      abortController?.abort()
+      draftKey = ''
       loading.value = false
       error.value = '未提供 chapter_id / lab_id 参数'
       return
@@ -459,10 +560,12 @@ watch(
   { immediate: true },
 )
 
+onMounted(() => compactLayout.addEventListener('change', updateLayout))
+
 onBeforeUnmount(() => {
   abortController?.abort()
-  window.removeEventListener('mousemove', onDrag)
-  window.removeEventListener('mouseup', endDrag)
+  compactLayout.removeEventListener('change', updateLayout)
+  if (dragKind) endDrag()
 })
 </script>
 
@@ -470,7 +573,7 @@ onBeforeUnmount(() => {
   <div class="flex h-full w-full overflow-hidden text-primary antialiased">
     <!-- 最左侧：本章位置导航（拿到 lab 后再显示，避免加载态时白占一块） -->
     <ChapterNav
-      v-if="lab && !error"
+      v-if="lab && !loading && !error && !compact"
       :chapter-id="chapterId"
       :chapter="chapter"
       current-kind="lab"
@@ -478,8 +581,12 @@ onBeforeUnmount(() => {
       class="hidden lg:flex"
     />
 
-    <!-- 分栏容器：只包住指南 / 分隔条 / 编辑器，拖拽比例才不会被左侧导航带偏 -->
-    <div ref="mainEl" class="flex min-w-0 flex-1 overflow-hidden">
+    <div
+      ref="mainEl"
+      class="flex min-w-0 flex-1 overflow-hidden"
+      :class="{ 'lab-layout': !loading && !error && lab, 'lab-layout--single': isWireshark, 'lab-layout--tabs': useTabs }"
+      :style="{ '--lab-guide-width': `${leftRatio * 100}%` }"
+    >
       <!-- 加载中 -->
       <div v-if="loading" class="flex w-full items-center justify-center gap-3 text-muted">
         <span class="h-4 w-4 animate-spin rounded-full border-2 border-line-strong border-t-theme"></span>
@@ -498,110 +605,139 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 主体：左右分栏 -->
       <template v-else-if="lab">
-        <!-- 左栏：Markdown 指南（宽度可拖拽调整） -->
-        <section class="flex min-w-0 flex-col" :style="{ width: isWireshark ? '100%' : `${leftRatio * 100}%` }">
-          <header class="border-b border-line px-6 py-4">
-            <div
-              class="flex flex-wrap items-center gap-x-3 gap-y-2"
-              :class="isWireshark ? 'mx-auto max-w-6xl' : ''"
+        <header class="lab-header min-w-0 border-b border-line px-4 py-3 sm:px-6">
+          <div
+            class="flex flex-wrap items-center gap-x-3 gap-y-2"
+            :class="isWireshark ? 'mx-auto max-w-6xl' : ''"
+          >
+            <RouterLink
+              :to="`/chapters/${chapterId}`"
+              class="shrink-0 text-sm text-muted transition hover:text-primary"
             >
-              <RouterLink
-                :to="`/chapters/${chapterId}`"
-                class="shrink-0 text-sm text-muted transition hover:text-primary"
+              ← 返回章节
+            </RouterLink>
+            <span
+              class="rounded-full px-2.5 py-0.5 text-xs font-medium ring-1"
+              :class="
+                lab.type === 'wireshark'
+                  ? 'bg-brand/10 text-brand ring-brand/30'
+                  : 'bg-theme/10 text-theme-light ring-theme/30'
+              "
+            >{{ typeLabel }}</span>
+            <h1 class="text-lg font-semibold text-primary">{{ lab.title }}</h1>
+            <span v-if="!useTabs" class="text-xs text-faint">{{ lab.summary }}</span>
+          </div>
+        </header>
+
+        <div v-if="useTabs" class="lab-tabs grid grid-cols-3 border-b border-line bg-header" role="tablist" aria-label="实验工作区" @keydown="onTabKeydown">
+          <button
+            v-for="tab in LAB_TABS"
+            :id="`lab-tab-${tab.id}`"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === tab.id"
+            :aria-controls="`lab-panel-${tab.id}`"
+            :tabindex="activeTab === tab.id ? 0 : -1"
+            class="min-h-11 border-b-2 border-transparent text-sm font-medium text-muted hover:text-primary aria-selected:border-brand aria-selected:bg-brand/10 aria-selected:text-brand"
+            @click="selectTab(tab.id)"
+          >
+            {{ tab.label }}
+            <span v-if="tab.id === 'results' && running" aria-hidden="true" class="ml-1 inline-block h-2 w-2 animate-pulse rounded-full bg-brand"></span>
+          </button>
+        </div>
+
+        <section
+          v-show="!useTabs || activeTab === 'guide'"
+          id="lab-panel-guide"
+          class="lab-guide min-h-0 min-w-0 overflow-y-auto"
+          :role="useTabs ? 'tabpanel' : undefined"
+          :aria-labelledby="useTabs ? 'lab-tab-guide' : undefined"
+          :tabindex="useTabs ? 0 : undefined"
+        >
+          <div class="px-4 py-5 sm:px-6 sm:py-6" :class="{ 'mx-auto max-w-6xl': isWireshark }">
+            <!-- Wireshark 实验：指南 + 引导栏（步骤进度 / 本页目录 / 过滤器速查 + 前后实验导航） -->
+            <LabGuide v-if="isWireshark" variant="wireshark" :lab="lab" :chapter="chapter" />
+            <!-- Socket 练习：只放指南，代码编辑器在右栏 -->
+            <LabGuide v-else variant="socket" :lab="lab" :chapter="chapter" />
+
+            <!-- 作业要求文档（PDF） -->
+            <section v-if="documentUrl" class="mt-10">
+              <!-- 未展开时只放一个按钮：这些 PDF 每个 2 MB 上下，
+                   不该在打开页面的瞬间就白白下载并渲染 -->
+              <button
+                v-if="!showPdf"
+                type="button"
+                class="flex w-full items-center gap-3 rounded-lg border border-line bg-card px-4 py-3 text-left text-sm text-secondary transition hover:bg-elevated hover:text-primary"
+                @click="showPdf = true"
               >
-                ← 返回章节
-              </RouterLink>
-              <span
-                class="rounded-full px-2.5 py-0.5 text-xs font-medium ring-1"
-                :class="
-                  lab.type === 'wireshark'
-                    ? 'bg-brand/10 text-brand ring-brand/30'
-                    : 'bg-theme/10 text-theme-light ring-theme/30'
-                "
-              >{{ typeLabel }}</span>
-              <h1 class="text-lg font-semibold text-primary">{{ lab.title }}</h1>
-              <span class="text-xs text-faint">{{ lab.summary }}</span>
-            </div>
-          </header>
+                <span aria-hidden="true">📄</span>
+                <span class="font-medium">打开官方实验文档</span>
+                <span class="text-xs text-faint">{{ documentName }}</span>
+                <span class="ml-auto text-xs text-faint">点击加载 ↓</span>
+              </button>
 
-          <div class="flex-1 overflow-y-auto">
-            <div :class="isWireshark ? 'mx-auto max-w-6xl px-6 py-6' : 'px-6 py-6'">
-              <!-- Wireshark 实验：指南 + 引导栏（步骤进度 / 本页目录 / 过滤器速查 + 前后实验导航） -->
-              <LabGuide v-if="isWireshark" variant="wireshark" :lab="lab" :chapter="chapter" />
-              <!-- Socket 练习：只放指南，代码编辑器在右栏 -->
-              <LabGuide v-else variant="socket" :lab="lab" :chapter="chapter" />
-
-              <!-- 作业要求文档（PDF） -->
-              <section v-if="documentUrl" class="mt-10">
-                <!-- 未展开时只放一个按钮：这些 PDF 每个 2 MB 上下，
-                     不该在打开页面的瞬间就白白下载并渲染 -->
-                <button
-                  v-if="!showPdf"
-                  type="button"
-                  class="flex w-full items-center gap-3 rounded-lg border border-line bg-card px-4 py-3 text-left text-sm text-secondary transition hover:bg-elevated hover:text-primary"
-                  @click="showPdf = true"
-                >
-                  <span aria-hidden="true">📄</span>
-                  <span class="font-medium">打开官方实验文档</span>
+              <template v-else>
+                <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <h2 class="text-sm font-semibold text-secondary">官方实验文档</h2>
                   <span class="text-xs text-faint">{{ documentName }}</span>
-                  <span class="ml-auto text-xs text-faint">点击加载 ↓</span>
-                </button>
+                  <a
+                    :href="documentUrl"
+                    target="_blank"
+                    rel="noopener"
+                    class="text-xs text-theme-light transition hover:underline"
+                  >
+                    在新窗口打开 ↗
+                  </a>
+                  <button
+                    v-if="isWireshark"
+                    type="button"
+                    class="ml-auto text-xs text-faint transition hover:text-muted"
+                    @click="showPdf = false"
+                  >
+                    收起
+                  </button>
+                </div>
 
-                <template v-else>
-                  <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <h2 class="text-sm font-semibold text-secondary">官方实验文档</h2>
-                    <span class="text-xs text-faint">{{ documentName }}</span>
-                    <a
-                      :href="documentUrl"
-                      target="_blank"
-                      rel="noopener"
-                      class="text-xs text-theme-light transition hover:underline"
-                    >
-                      在新窗口打开 ↗
-                    </a>
-                    <button
-                      v-if="isWireshark"
-                      type="button"
-                      class="ml-auto text-xs text-faint transition hover:text-muted"
-                      @click="showPdf = false"
-                    >
-                      收起
-                    </button>
+                <div class="sm:px-4 lg:px-12">
+                  <div class="w-full rounded-md bg-white shadow-sm">
+                    <VuePdfEmbed
+                      :source="documentUrl"
+                      @loading-failed="onPdfError"
+                      @rendering-failed="onPdfError"
+                    />
                   </div>
+                </div>
+              </template>
 
-                  <div class="px-12">
-                    <div class="w-full rounded-md bg-white shadow-sm">
-                      <VuePdfEmbed
-                        :source="documentUrl"
-                        @loading-failed="onPdfError"
-                        @rendering-failed="onPdfError"
-                      />
-                    </div>
-                  </div>
-                </template>
-
-                <p v-if="pdfError" class="mt-3 text-center text-sm text-danger">{{ pdfError }}</p>
-              </section>
-            </div>
+              <p v-if="pdfError" class="mt-3 text-center text-sm text-danger">{{ pdfError }}</p>
+            </section>
           </div>
         </section>
 
         <!-- 水平分隔条：拖拽调整指南 / 编辑器宽度（仅 Socket 练习显示） -->
         <div
-          v-if="!isWireshark"
-          class="w-1.5 shrink-0 cursor-col-resize bg-elevated/70 transition-colors hover:bg-brand/70 active:bg-brand"
+          v-if="!isWireshark && !useTabs"
+          class="lab-divider cursor-col-resize bg-elevated/70 transition-colors hover:bg-brand/70 active:bg-brand"
           title="拖拽调整宽度"
           @mousedown="startDrag('h', $event)"
         ></div>
 
         <!-- 右栏：编辑器 + 终端（仅 Socket 练习显示，宽度自适应剩余空间） -->
-        <section v-if="!isWireshark" ref="rightEl" class="flex min-w-0 flex-1 flex-col">
+        <section v-if="!isWireshark" v-show="!useTabs || activeTab !== 'guide'" ref="rightEl" class="lab-workspace flex min-h-0 min-w-0 flex-col">
           <!-- 代码编辑器（高度可拖拽调整） -->
-          <div class="flex min-h-0 flex-col" :style="{ height: `${editorRatio * 100}%` }">
-            <div class="flex items-center gap-3 border-b border-line px-4 py-2">
-              <div class="flex gap-1.5">
+          <div
+            v-show="!useTabs || activeTab === 'code'"
+            id="lab-panel-code"
+            class="flex min-h-0 flex-col"
+            :class="{ 'flex-1': useTabs }"
+            :style="useTabs ? undefined : { height: `${editorRatio * 100}%` }"
+            :role="useTabs ? 'tabpanel' : undefined"
+            :aria-labelledby="useTabs ? 'lab-tab-code' : undefined"
+          >
+            <div class="flex flex-wrap items-center gap-x-3 border-b border-line px-3 lg:py-2">
+              <div v-if="!useTabs" class="flex gap-1.5" aria-hidden="true">
                 <span class="h-3 w-3 rounded-full bg-rose-500/80"></span>
                 <span class="h-3 w-3 rounded-full bg-amber-500/80"></span>
                 <span class="h-3 w-3 rounded-full bg-emerald-500/80"></span>
@@ -613,24 +749,24 @@ onBeforeUnmount(() => {
               <span class="rounded bg-elevated px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted">
                 {{ langLabel }}
               </span>
-              <div class="ml-auto flex items-center gap-3">
+              <div class="ml-auto flex flex-wrap items-center gap-x-3">
                 <button
                   v-if="hints.length"
-                  class="text-xs text-faint transition hover:text-secondary disabled:cursor-not-allowed disabled:opacity-40"
+                  class="min-h-11 whitespace-nowrap text-xs text-faint transition hover:text-secondary disabled:cursor-not-allowed disabled:opacity-40 lg:min-h-7"
                   :disabled="hintLevel >= hints.length"
                   @click="nextHint"
                 >
                   提示（{{ hintLevel }}/{{ hints.length }}）
                 </button>
                 <button
-                  class="text-xs text-faint transition hover:text-secondary"
+                  class="min-h-11 whitespace-nowrap text-xs text-faint transition hover:text-secondary lg:min-h-7"
                   @click="openAnswer"
                 >
                   参考答案
                 </button>
                 <button
                   v-if="referenceServerCode"
-                  class="text-xs text-faint transition hover:text-secondary"
+                  class="min-h-11 whitespace-nowrap text-xs text-faint transition hover:text-secondary lg:min-h-7"
                   @click="openServer"
                 >
                   服务器端
@@ -640,7 +776,7 @@ onBeforeUnmount(() => {
             <!-- 分级提示面板：点击“提示”逐级揭示，最后才建议看参考答案 -->
             <div
               v-if="hintLevel > 0"
-              class="shrink-0 border-b border-amber-500/20 bg-amber-500/5 px-4 py-3"
+              class="max-h-[30%] shrink-0 overflow-y-auto border-b border-amber-500/20 bg-amber-500/5 px-4 py-3"
             >
               <div class="mb-1 flex items-center justify-between">
                 <span class="text-xs font-semibold uppercase tracking-wide text-warning">
@@ -657,7 +793,23 @@ onBeforeUnmount(() => {
                 </li>
               </ul>
             </div>
-            <div class="code-editor relative flex-1 overflow-hidden bg-card font-mono text-sm leading-6">
+            <div class="flex shrink-0 flex-wrap items-center gap-x-3 border-b border-line bg-card px-3 py-1">
+              <span role="status" class="mr-auto text-xs text-muted">{{ draftStatus }}</span>
+              <button
+                type="button"
+                class="min-h-11 whitespace-nowrap px-1 text-xs text-muted transition hover:text-primary disabled:opacity-50 lg:min-h-8"
+                :disabled="code === starterCode"
+                @click="refreshCode"
+              >恢复模板</button>
+              <button
+                v-if="useTabs"
+                type="button"
+                :disabled="running"
+                class="min-h-11 whitespace-nowrap rounded-md bg-btn px-3 text-sm font-medium text-btn-text transition hover:bg-btn-hover disabled:opacity-50"
+                @click="runTests"
+              >{{ running ? '运行中…' : '运行测试' }}</button>
+            </div>
+            <div class="code-editor relative min-h-0 flex-1 overflow-hidden bg-card font-mono text-base leading-6 lg:text-sm">
               <!-- 高亮层（位于透明 textarea 之下，显示带颜色的代码） -->
               <pre
                 ref="highlightEl"
@@ -669,9 +821,12 @@ onBeforeUnmount(() => {
               <textarea
                 ref="editorEl"
                 v-model="code"
+                aria-label="实验代码"
+                autocapitalize="off"
+                autocomplete="off"
                 spellcheck="false"
                 placeholder="# 在这里编写代码…"
-                class="absolute inset-0 resize-none overflow-auto whitespace-pre-wrap break-words bg-transparent p-4 font-mono text-sm leading-6 text-transparent caret-brand outline-none placeholder:text-faint"
+                class="absolute inset-0 resize-none overflow-auto whitespace-pre-wrap break-words bg-transparent p-4 font-mono text-base leading-6 text-transparent caret-brand outline-none placeholder:text-faint lg:text-sm"
                 @scroll="syncScroll"
                 @keydown="onEditorKeydown"
               ></textarea>
@@ -680,19 +835,26 @@ onBeforeUnmount(() => {
 
           <!-- 垂直分隔条：拖拽调整编辑器 / 终端高度 -->
           <div
+            v-if="!useTabs"
             class="h-1.5 shrink-0 cursor-row-resize bg-elevated/70 transition-colors hover:bg-brand/70 active:bg-brand"
             title="拖拽调整高度"
             @mousedown="startDrag('v', $event)"
           ></div>
 
           <!-- 终端日志（高度自适应剩余空间） -->
-          <div class="flex min-h-0 flex-1 flex-col">
-            <div class="flex items-center gap-2 border-b border-line px-4 py-2">
+          <div
+            v-show="!useTabs || activeTab === 'results'"
+            id="lab-panel-results"
+            class="flex min-h-0 flex-1 flex-col"
+            :role="useTabs ? 'tabpanel' : undefined"
+            :aria-labelledby="useTabs ? 'lab-tab-results' : undefined"
+          >
+            <div class="flex flex-wrap items-center gap-x-2 border-b border-line px-3 py-1 lg:py-2">
               <span class="h-2 w-2 rounded-full bg-brand"></span>
-              <span class="text-xs font-medium text-muted">Terminal</span>
+              <span class="text-xs font-medium text-muted">运行结果</span>
               <div class="ml-auto flex items-center gap-2">
                 <button
-                  class="rounded-md px-2 py-1 text-xs transition hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40"
+                  class="min-h-11 whitespace-nowrap rounded-md px-2 py-1 text-xs transition hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40 lg:min-h-8"
                   :class="canExplain ? 'text-brand' : 'text-faint'"
                   :disabled="!canExplain || aiLoading"
                   :title="
@@ -705,14 +867,8 @@ onBeforeUnmount(() => {
                   {{ aiLoading ? 'AI 讲解中…' : 'AI 讲解' }}
                 </button>
                 <button
-                  class="rounded-md px-2 py-1 text-xs text-muted transition hover:bg-elevated"
-                  @click="refreshCode"
-                >
-                  重置
-                </button>
-                <button
                   :disabled="running"
-                  class="inline-flex items-center gap-1.5 rounded-md bg-btn-alt px-3 py-1 text-xs font-medium text-btn-alt-text transition hover:bg-btn-alt-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  class="inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-md bg-btn-alt px-3 py-1 text-xs font-medium text-btn-alt-text transition hover:bg-btn-alt-hover disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-8"
                   @click="runTests"
                 >
                   <span
@@ -725,7 +881,9 @@ onBeforeUnmount(() => {
             </div>
             <div
               ref="terminalRef"
-              class="flex-1 overflow-y-auto bg-card p-3 font-mono text-xs leading-5"
+              role="log"
+              aria-label="判题日志"
+              class="min-h-0 flex-1 overflow-y-auto break-words bg-card p-3 font-mono text-xs leading-5"
             >
               <p v-if="!logs.length" class="text-faint">// 等待运行，点击“运行测试”查看输出…</p>
               <p v-for="(l, i) in logs" :key="i" :class="logColor(l.level)">
@@ -838,3 +996,54 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.lab-layout {
+  display: grid;
+  grid-template-columns: minmax(0, var(--lab-guide-width)) 0.375rem minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.lab-header {
+  grid-area: 1 / 1;
+}
+
+.lab-guide {
+  grid-area: 2 / 1;
+}
+
+.lab-divider {
+  grid-area: 1 / 2 / 3;
+}
+
+.lab-workspace {
+  grid-area: 1 / 3 / 3;
+}
+
+.lab-layout--single,
+.lab-layout--tabs {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.lab-layout--tabs {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.lab-layout--tabs :is(.lab-guide, .lab-workspace) {
+  grid-area: 3 / 1;
+}
+
+.lab-tabs {
+  grid-area: 2 / 1;
+}
+
+.lab-tabs button:focus-visible,
+.lab-guide:focus-visible,
+.code-editor textarea:focus-visible {
+  outline-offset: -3px;
+}
+
+.code-editor textarea:focus-visible {
+  outline: 2px solid rgb(var(--brand) / 0.65);
+}
+</style>

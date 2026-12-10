@@ -2,15 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
-/* 全局磨砂渐变背景：深色底 + brand（青绿）/ theme（紫）柔光斑，随视口固定，营造模糊磨砂感 */
 body {
   background-color: rgb(var(--bg-page));
-  background-image:
-    radial-gradient(ellipse 80% 60% at 15% 5%, rgb(var(--theme) / 0.40), transparent 60%),
-    radial-gradient(ellipse 70% 60% at 85% 95%, rgb(var(--brand) / 0.36), transparent 60%),
-    radial-gradient(ellipse 45% 40% at 85% 10%, rgb(var(--brand) / 0.20), transparent 55%),
-    radial-gradient(ellipse 50% 45% at 10% 90%, rgb(var(--theme) / 0.22), transparent 55%);
-  background-attachment: fixed;
+  font-family: var(--font-sans);
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--brand));
+  outline-offset: 4px;
 }
 
 /* 卡片右侧滑动窗：斜切“/”形状（LabCard / 章节目录复用） */
